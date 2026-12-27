@@ -50,6 +50,7 @@ async def take(
     shares: Path | None = None,
     base: str = "",
     paths: Mapping[str, Sequence[str]] | None = None,
+    inspections_unaffected: Mapping[str, Sequence[str]] | None = None,
     passed: Path | None = None,
     unaffected: Mapping[str, Sequence[str]] | None = None,
     carried: Callable[[], Awaitable[None]] | None = None,
@@ -97,8 +98,10 @@ async def take(
 
     `paths` are the inspections that say which files they read, by name: one
     of them does not run while nothing under its paths changed since its mark,
-    and its last answer goes on in its place, headed as from then. `carried`
-    is told of each, for whatever counts the inspections as they answer.
+    and its last answer goes on in its place, headed as from then.
+    `inspections_unaffected` are the ones that say it the other way round:
+    which files cannot change their answer. `carried` is told of each, for
+    whatever counts the inspections as they answer.
 
     `findings` are the project's own phrases for an answer that found
     something, and `labeller` puts the inspection's label on the task for one
@@ -205,6 +208,7 @@ async def take(
                     project,
                     mark,
                     (paths or {}).get(name, ()),
+                    unaffected_by=(inspections_unaffected or {}).get(name, ()),
                     base=branched,
                     now=now,
                 )
