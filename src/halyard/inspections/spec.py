@@ -187,8 +187,9 @@ class Kept:
     answer: str | None
     #: Why there is no answer, when there is none.
     why: str
-    #: Left empty since findings stopped labelling tasks; older runs carry
-    #: the phrase their answer said.
+    #: The project's own finding phrase the answer said, if it said one — see
+    #: `halyard.inspections.turn.finding`. What "which inspection finds most"
+    #: is counted from.
     finding: str | None
     took: float
     #: How hard the model was asked to think, or None when that was left to the
@@ -201,6 +202,18 @@ class Kept:
     status: str = ""
     #: What the turn read, or None where nothing could say — a repeat.
     trace: Trace | None = None
+
+
+@runtime_checkable
+class Labeller(Protocol):
+    """What an inspection may do to the task it ran on: put one more label on it.
+
+    The channel answers it — it knows which task, which tracker and which
+    token. An inspection knows only what it found, and never waits on the
+    writing: a label that could not be written holds nothing up.
+    """
+
+    async def label(self, label: str) -> None: ...
 
 
 @runtime_checkable
@@ -238,6 +251,9 @@ class Answer:
     took: float = 0.0
     #: What it read, and what became of each read.
     trace: Trace = field(default_factory=Trace)
+    #: When it did not run this time, because nothing it reads had changed:
+    #: when and on what the answer in `text` was given. Empty for one that ran.
+    carried: str = ""
 
     @property
     def measured(self) -> bool:

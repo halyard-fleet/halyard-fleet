@@ -8,10 +8,21 @@ branch's fifth close reads the four before it again, and a close runs seven.
 
 So each inspection is told two ranges, as commands it can run as they are: the
 branch since its base, which every transition's envelope carries, and its own
-share — what changed since it last ran here, for this transition. Its mark moves
-only when every read it asked for ran: one whose model did not answer, or whose
-reads did not all run, leaves its mark where it was, and the next run's share
-is wider.
+share — what changed since it last ran on this branch. Its mark moves only when
+every read it asked for ran: one whose model did not answer, or whose reads did
+not all run, leaves its mark where it was, and the next run's share is wider.
+
+The mark belongs to the work and not to one transition. It was each
+transition's own, and a delivery inspected on its way to the navigator was read
+whole again at its close, by the same inspection, for the same files. Whichever
+transition runs an inspection first pays for the reading, and `/inspect` by
+hand reads and moves the same mark. So an inspection has to read the same
+things wherever it runs: one that looks at less for some transition is another
+inspection, under a name of its own.
+
+An inspection that names its `paths:` does not run while nothing under them has
+changed since its mark. Its last answer goes on in its place, said to be from
+then — see `untouched`.
 
 It is handed its own last answer too, with the range that answer was on. An
 open finding, or a range it could not measure, is carried by the inspection
@@ -29,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -41,7 +53,7 @@ logger = logging.getLogger(__name__)
 #: that inspection alone, and a whole answer is a page or two.
 ANSWER_LIMIT = 8_000
 
-#: How many marks are kept: one per inspection, per transition, per branch.
+#: How many marks are kept: one per inspection, per branch.
 MARKS = 500
 
 #: The envelope line each inspection's share is said on.
@@ -61,6 +73,8 @@ class Mark:
     #: The range it was given, as the command that shows it.
     given: str
     answer: str
+    #: The transition it ran for then, or empty when it was run by hand.
+    transition: str = ""
 
 
 @dataclass(frozen=True)
@@ -75,8 +89,26 @@ class Share:
     earlier: str
 
 
-def _key(branch: str, transition: str, inspection: str) -> str:
-    return f"{branch}|{transition}|{inspection}"
+def _key(branch: str, inspection: str) -> str:
+    return f"{branch}||{inspection}"
+
+
+def _entry(noted: dict, branch: str, inspection: str) -> dict | None:
+    """This inspection's mark on this branch — or, from before marks were the
+    work's, the newest of the ones its transitions each kept, so a branch
+    under way when Halyard was updated is not read whole again."""
+    entry = noted.get(_key(branch, inspection))
+    if isinstance(entry, dict):
+        return entry
+    older = [
+        dict(value, transition=key[len(branch) + 1 : -len(inspection) - 1])
+        for key, value in noted.items()
+        if isinstance(value, dict)
+        and key.startswith(f"{branch}|")
+        and key.endswith(f"|{inspection}")
+        and len(key) > len(branch) + len(inspection) + 2
+    ]
+    return max(older, key=lambda value: str(value.get("at") or ""), default=None)
 
 
 def _load(where: Path) -> dict:
@@ -90,10 +122,10 @@ def _load(where: Path) -> dict:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def last(where: Path, branch: str, transition: str, inspection: str) -> Mark | None:
-    """Where this inspection last read this branch for this transition, or None."""
-    entry = _load(where).get(_key(branch, transition, inspection))
-    if not isinstance(entry, dict):
+def last(where: Path, branch: str, inspection: str) -> Mark | None:
+    """Where this inspection last read this branch, or None."""
+    entry = _entry(_load(where), branch, inspection)
+    if entry is None:
         return None
     try:
         at = datetime.fromisoformat(str(entry.get("at")))
@@ -109,20 +141,22 @@ def last(where: Path, branch: str, transition: str, inspection: str) -> Mark | N
         base=str(entry.get("base") or ""),
         given=str(entry.get("given") or ""),
         answer=str(entry.get("answer") or ""),
+        transition=str(entry.get("transition") or ""),
     )
 
 
-def keep(where: Path, branch: str, transition: str, inspection: str, mark: Mark) -> None:
+def keep(where: Path, branch: str, inspection: str, mark: Mark) -> None:
     """Move this inspection's mark. Best-effort: a mark that cannot be written
     leaves the next share wider, and costs nothing else."""
     noted = _load(where)
-    noted[_key(branch, transition, inspection)] = {
+    noted[_key(branch, inspection)] = {
         "at": mark.at.isoformat(),
         "head": mark.head,
         "tree": mark.tree,
         "base": mark.base,
         "given": mark.given,
         "answer": mark.answer[:ANSWER_LIMIT],
+        "transition": mark.transition,
     }
     if len(noted) > MARKS:
         # Oldest out, by the time written into each.
@@ -168,7 +202,7 @@ def share(project: Path, mark: Mark | None, *, base: frame.Base | None, now: fra
         )
     when = _when(mark.at)
     earlier = (
-        f"This inspection's last answer here, at {when}"
+        f"This inspection's last answer here, at {when}, {_ran_for(mark)}"
         + (f", on {mark.given}" if mark.given else "")
         + f":\n\n{mark.answer}"
         if mark.answer
@@ -189,3 +223,49 @@ def share(project: Path, mark: Mark | None, *, base: frame.Base | None, now: fra
     given = f"git diff {_short(start)} {now.content}"
     since = frame.changed(project, start, now.content_id)
     return Share(f"{SINCE}: {when}{how} · {since}{merged} — {given}", given, earlier)
+
+
+def _ran_for(mark: Mark) -> str:
+    return f"for transition {mark.transition}" if mark.transition else "run by hand"
+
+
+def untouched(
+    project: Path,
+    mark: Mark | None,
+    paths: Sequence[str],
+    *,
+    base: frame.Base | None,
+    now: frame.Tree,
+) -> str:
+    """Why an inspection that names its `paths` need not run again — when and
+    on what its last answer was given, nothing under them having changed since
+    — or empty when it has to run.
+
+    It runs whenever that cannot be said for certain: it names no paths, has
+    no mark here or no answer in it, the files of its mark are gone, or git
+    cannot compare the two. And when its answer was too long to keep whole:
+    half an answer is not sent on as the answer.
+
+    A base merged in since brings the base's own changes with it, and they are
+    nobody's work on this branch. So then a file counts only if it also
+    differs from the base as it is now: what came in with the merge and
+    nothing else is the base's, and leaves the inspection where it was.
+    """
+    if not paths or mark is None or not mark.answer or len(mark.answer) >= ANSWER_LIMIT:
+        return ""
+    if not frame.kept(project, mark.tree):
+        return ""
+    since = frame.touched(project, mark.tree, now.content_id, under=paths)
+    if since is None:
+        return ""
+    if since and base is not None and mark.base and mark.base != base.commit:
+        ours = frame.touched(project, base.commit, now.content_id, under=paths)
+        if ours is None:
+            return ""
+        since = tuple(name for name in since if name in set(ours))
+    if since:
+        return ""
+    return (
+        f"nothing under its paths changed since {_when(mark.at)} · its answer then, "
+        f"{_ran_for(mark)}" + (f", on {mark.given}" if mark.given else "")
+    )

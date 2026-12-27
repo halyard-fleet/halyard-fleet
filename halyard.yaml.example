@@ -224,6 +224,8 @@ projects:
     #   test-fast: make test-fast
     #   lint: {run: scripts/check.sh lint, not_run: [2]}   # its exit 2 means "did not run": a transition stops
     #   test-all: {run: make test-all, timeout: 2h}   # how long it may run: 90s, 30m, 2h; an hour unless it says
+    #   e2e-all: {run: make test-e2e, unaffected_by: [docs/**]}   # a transition does not run it again while it
+    #                                                  # last passed here and only files under these changed since
     #   e2e: make test-e2e SCOPE={label_groups.area}   # the task's `area` label; asked for if missing
     #   cleanup: make cleanup
     #   pull-branch: make pull-branch TASK={input.task}   # typed when /command runs it
@@ -266,6 +268,9 @@ projects:
     #   bounded-context:                 # one that runs on a model of its own
     #     file: NOTES/halyard/inspections/bounded-context.md
     #     model: opus                    # effort: too; what it leaves out is the machine's
+    #   layering:                        # one that says which files it reads: a transition does
+    #     file: NOTES/halyard/inspections/layering.md   # not run it again while none of them changed
+    #     paths: [services/**, api/**]   # since it last read, and sends on its last answer instead
     # transitions:
     #   reviewed: {to: navigator}        # the reply alone, with no prompt of its own
     #   review:
@@ -306,7 +311,7 @@ projects:
     # Everything about task labels, in one place. Each of these was a key of
     # its own before (`label_work:`, `label_groups:`, a plain list under
     # `labels:`, `labels_exclude:`); those still work, and doctor says where
-    # each moved. `label_findings:` is no longer read, and can be removed.
+    # each moved. `label_findings:` is `labels: findings:` now.
     # labels:
     #   # Who worked on a task, on the task: each agent's label goes on the task
     #   # its branch is for — `navigator:claude`, `reviewer:codex` — the first
@@ -324,6 +329,12 @@ projects:
     #   # offered whatever this says: nobody puts those on by hand.
     #   offer: [andon, rework]
     #   exclude: [wontfix]
+    #   # What an inspection's answer says when it found something, in the
+    #   # project's own words. An answer saying one puts `halyard:<inspection>`
+    #   # on the task and is kept as a finding with its run, so the tracker and
+    #   # `inspection_runs` both show which inspections find things. A phrase
+    #   # with a colon needs quotes. Off to one side: nothing waits on the label.
+    #   findings: ["status: candidate"]
     # Post-mortems whose header names tasks and labels: when `/commit` brings
     # one in, those labels go on those tasks. A label not in the list is put on
     # too, and the log says so. Needs the forge token; see docs/post-mortems.md.

@@ -10,9 +10,10 @@ answer the seat gave to the round before.
 
 **Rounds are a workflow's.** They are counted by the run, per step — and per
 phase inside a flow's phases — in `halyard.workflows.runs`. A transition pressed by
-hand counts none and says none: it sends its own prompt every time, and a `1/2`
-on something that has no second step would be a workflow's word where there is
-no workflow.
+hand counts none of these, and a `1/2` on something that has no second step
+would be a workflow's word where there is no workflow: it has rounds of its
+own, with nothing to count against, only while it keeps being sent back — see
+`halyard.transitions.pressed`.
 """
 
 from __future__ import annotations

@@ -39,7 +39,7 @@ def compose(
     because the project's prompts refuse to guess at any of it. Then what its
     commands printed, and the inspections' answers, measured or not — each
     headed with its status, from what it read: complete, incomplete or
-    unmeasured. Then, on a
+    unmeasured, or not run again and from when. Then, on a
     round after the first, what the seat said back to the round before. Then
     the reply itself, last, where the prompt said it would be. `given` is the
     range each inspection was given, by name, said in its heading.
@@ -62,13 +62,18 @@ def compose(
         facts.append(_answered(previous))
     parts += ["", "---", "", *frame.envelope(facts)]
     for command, result in ran:
+        if result.passed_before:
+            # It printed nothing this time: its line in the envelope says all
+            # there is to say.
+            continue
         parts += ["", f"Command {command.name} — {command.line}:", ""]
         parts.append(result.output or "(it printed nothing)")
     for answer in answers:
         # Its status from what it read, not from what it says it read: an
         # incomplete answer goes on, marked.
         status = inspections.said(answer, why=False)
-        on = (given or {}).get(answer.name, "")
+        # One that did not run says when its answer is from, and on what.
+        on = "" if answer.carried else (given or {}).get(answer.name, "")
         heading = (
             f"Inspection {answer.name} — {answer.path} @ {answer.version} · {status}"
             + (f" · on {on}" if on else "")

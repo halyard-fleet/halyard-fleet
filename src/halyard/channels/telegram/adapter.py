@@ -91,8 +91,11 @@ from halyard.core.said_by_a_process import the_useful_end
 from halyard.core.seats import Seat, find, for_chat, for_project, for_session
 from halyard.core.seats import _default_runtime as default_runtime
 from halyard.core.transcripts import watching_for
+from halyard.inspections import shares as sharing
 from halyard.tasks import post_mortems
+from halyard.tasks.branches import current as current_branch
 from halyard.tasks.branches import work_at, work_of
+from halyard.transitions import pressed as pressing
 from halyard.transitions import rounds
 
 logger = logging.getLogger(__name__)
@@ -268,6 +271,11 @@ RESULTS_FILE = "check-results.json"
 #: Where each inspection last read each branch, per project — see
 #: `halyard.inspections.shares`.
 SHARES_FILE = "inspection-shares.json"
+#: Where each command last passed on each branch, and the rounds of the
+#: transitions pressed by hand, per project — see `halyard.commands.passes` and
+#: `halyard.transitions.pressed`.
+PASSES_FILE = "command-passes.json"
+PRESSED_FILE = "pressed-rounds.json"
 WORKFLOW_FILE = flowing.runs.FILE
 
 #: What a run's older card says once a newer card for the run has taken its
@@ -715,6 +723,22 @@ def _files_of(said: last_said.Said | None) -> frame.Tree | None:
 def _ended(result: commands_running.Result, command: commands_offered.Command) -> str:
     """How a command ended, in a word or two: passed, failed, or not run."""
     return commands_running.outcome(result, command.not_run)
+
+
+class _Labelling:
+    """The channel's side of `inspections.Labeller`: a label onto this project's task.
+
+    Written off to one side, so an inspection's answer and a transition never
+    wait on an issue tracker, and quietly — the log says what happened, nobody
+    is asked.
+    """
+
+    def __init__(self, channel: TelegramChannel, found: Project) -> None:
+        self._channel = channel
+        self._found = found
+
+    async def label(self, label: str) -> None:
+        self._channel._detach(self._channel._put_label(self._found, label), f"label {label}")
 
 
 @dataclass
@@ -1792,6 +1816,13 @@ class TelegramChannel:
                 content=files.content if files else None,
                 kind=kind,
             )
+        if reply and not quiet and speaking is not None:
+            # A transition pressed by hand that is waiting for this agent's
+            # answer has it now: the first thing it says after the round, once
+            # its turn is over — words given while it still works are not it.
+            pressed_at = self._kept_for(project, PRESSED_FILE)
+            if pressed_at is not None and pressing.answer(pressed_at, speaking.label, text):
+                logger.info("%s answered a pressed transition's round", speaking.label)
         # Only the seat the session is known to be: the project-wide guess
         # below is good enough to wake a workflow, not to say who worked last.
         if reply:
@@ -2646,8 +2677,7 @@ class TelegramChannel:
     def _own_labels(self, project: Project) -> tuple[str, ...]:
         """The labels Halyard writes on tasks itself, as patterns: each of the
         project's agents' own (`navigator:claude`), and what an inspection's
-        finding put there while findings labelled tasks (`halyard:proof`) —
-        those stay on the tracker. Nobody puts one of these on by hand, and
+        finding puts there (`halyard:proof`). Nobody puts one of these on by hand, and
         they were most of a long `/label` card."""
         from halyard.agents import registry
         from halyard.tasks.attribution import label_for
@@ -3542,6 +3572,8 @@ class TelegramChannel:
             timeout=INSPECTION_TIMEOUT_SECONDS,
             about=f"commit option {option.name}, the change on {work.branch}",
             keeper=await self._keeper(found),
+            findings=found.label_findings,
+            labeller=_Labelling(self, found),
         )
         for answer in answers:
             await self._say_answer(answer, chat_id, thread_id)
@@ -4080,6 +4112,28 @@ class TelegramChannel:
                 labels=labels,
             )
         )
+        # Its share, and its own last answer, from the mark a transition would
+        # read: run by hand without them, it read a whole branch again and
+        # found new things in old code.
+        now = await asyncio.to_thread(frame.tree, found.path)
+        branched = (
+            await asyncio.to_thread(frame.base, found.path, found.base or "")
+            if now is not None
+            else None
+        )
+        marks = self._kept_for(found.name, SHARES_FILE)
+        branch = await asyncio.to_thread(current_branch, found.path) if marks is not None else None
+        share = None
+        if now is not None:
+            mark = (
+                await asyncio.to_thread(sharing.last, marks, branch, name)
+                if marks is not None and branch
+                else None
+            )
+            share = await asyncio.to_thread(
+                partial(sharing.share, found.path, mark, base=branched, now=now)
+            )
+            known = [*known, sharing.base_line(found.path, branched, now), share.line]
         answer = await inspecting.run(
             name,
             path,
@@ -4092,11 +4146,35 @@ class TelegramChannel:
             effort=chosen.effort,
             timeout=INSPECTION_TIMEOUT_SECONDS,
             keeper=await self._keeper(found),
+            earlier=share.earlier if share is not None else "",
+            findings=found.label_findings,
+            labeller=_Labelling(self, found),
             about=(
                 f"reply {arrived}, {len(said.text)} chars, "
                 f"from {said.agent_id or '?'} {said.session_id or '?'}"
             ),
         )
+        if (
+            answer.status is inspecting.Status.COMPLETE
+            and marks is not None
+            and branch
+            and now is not None
+            and share is not None
+        ):
+            await asyncio.to_thread(
+                sharing.keep,
+                marks,
+                branch,
+                name,
+                sharing.Mark(
+                    at=datetime.now(UTC),
+                    head=now.head_id,
+                    tree=now.content_id,
+                    base=branched.commit if branched is not None else "",
+                    given=share.given,
+                    answer=answer.text or "",
+                ),
+            )
         if not answer.measured:
             await self._say_answer(answer, chat_id, thread_id)
             return
@@ -4370,6 +4448,34 @@ class TelegramChannel:
         what = self._working.get(found.name) or "The command"
         logger.info("%s in %s stopped by %s", what, found.name, actor)
         return what
+
+    async def _put_label(self, found: Project, label: str) -> None:
+        """One label onto the task this project's branch is for, unless it is on
+        it already. Logged whichever way it goes, never raised — see
+        `_Labelling`."""
+        reached = await self._reach_quietly(found)
+        if reached is None:
+            logger.info("%s went on no task: %s names none that can be reached", label, found.name)
+            return
+        forge, number = reached
+        try:
+            task = await asyncio.wait_for(forge.task(number), timeout=LABELS_TIMEOUT_SECONDS)
+            if label.casefold() in {name.casefold() for name in task.labels}:
+                logger.info("%s was already on %s#%d", label, found.name, number)
+                return
+            await asyncio.wait_for(
+                task_tracker.put_on(forge, number, label), timeout=LABELS_TIMEOUT_SECONDS
+            )
+        except (task_tracker.ForgeError, TimeoutError) as refused:
+            logger.warning(
+                "Could not put %s on %s#%d: %s",
+                label,
+                found.name,
+                number,
+                str(refused) or "no answer in time",
+            )
+            return
+        logger.info("Labelled %s#%d %s", found.name, number, label)
 
     async def _reach_quietly(self, found: Project):
         """The forge and the task this project's branch is for, or None.
@@ -4831,6 +4937,34 @@ class TelegramChannel:
         number = len(done) + 1 if done is not None else None
         expected = counted.allowed if counted is not None else None
         previous = self._answer_since(done[-1], number) if done and number else None
+        # Pressed by hand, it has rounds only while it keeps coming back — see
+        # `halyard.transitions.pressed` — and says one from the second on.
+        pressed_at = self._kept_for(found.name, PRESSED_FILE) if counted is None else None
+        on_branch = (
+            await asyncio.to_thread(current_branch, found.path) if pressed_at is not None else None
+        )
+        came_back: tuple[pressing.Pressed, ...] = ()
+        if pressed_at is not None and on_branch:
+            words = found.workflows.decisions
+            came_back = await asyncio.to_thread(
+                pressing.before,
+                pressed_at,
+                on_branch,
+                name,
+                lambda said: (
+                    flowing.read(said, words) in (flowing.Decision.BACK, flowing.Decision.WAIT)
+                ),
+            )
+        if came_back:
+            last = came_back[-1]
+            number = len(came_back) + 1
+            previous = transitioning.Previous(
+                number=len(came_back),
+                seat=_seat_name(find(self._seats, last.to)) or last.to,
+                sent=_local(last.at).strftime("%H:%M"),
+                text=last.answer,
+                at=_local(last.answered or last.at).strftime("%H:%M"),
+            )
 
         async def reached() -> bool:
             """The step got to the seat's session — its turn is starting, or,
@@ -4952,6 +5086,12 @@ class TelegramChannel:
                 step=step_line,
                 shares=self._kept_for(found.name, SHARES_FILE),
                 base=found.base or "",
+                paths=found.inspection_paths,
+                passed=self._kept_for(found.name, PASSES_FILE),
+                unaffected=found.commands_unaffected_by,
+                carried=status.inspection_answered if status is not None else None,
+                findings=found.label_findings,
+                labeller=_Labelling(self, found),
             )
         except Exception:
             # Broken before it was sent, it reached nobody, and whatever waits
@@ -4970,6 +5110,10 @@ class TelegramChannel:
             # went: whatever came of its commands and inspections is nobody's
             # now, and whoever stopped the run has said so.
             return handed
+        if pressed_at is not None and on_branch and delivery.handed and not handed.stopped:
+            await asyncio.to_thread(
+                partial(pressing.count, pressed_at, on_branch, name, seat.label, after=came_back)
+            )
         if handed.stopped:
             # Nothing went, and nothing is counted: a round is the seat
             # taking a message. Fixed and pressed again is the way on. One

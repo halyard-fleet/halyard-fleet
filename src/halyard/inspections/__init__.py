@@ -52,6 +52,7 @@ from halyard.inspections.spec import (
     Gated,
     Keeper,
     Kept,
+    Labeller,
     NotRun,
     Outcome,
     Read,
@@ -60,7 +61,14 @@ from halyard.inspections.spec import (
     Trace,
 )
 from halyard.inspections.trace import merged, said
-from halyard.inspections.turn import handed_on, not_run_block, prompt, run, unfenced
+from halyard.inspections.turn import (
+    finding,
+    handed_on,
+    not_run_block,
+    prompt,
+    run,
+    unfenced,
+)
 
 __all__ = [
     "Answer",
@@ -69,12 +77,14 @@ __all__ = [
     "Gated",
     "Keeper",
     "Kept",
+    "Labeller",
     "NotRun",
     "Outcome",
     "Read",
     "Status",
     "StoppedError",
     "Trace",
+    "finding",
     "handed_on",
     "merged",
     "not_run_block",

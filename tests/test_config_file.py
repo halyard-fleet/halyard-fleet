@@ -653,7 +653,9 @@ def test_the_keys_labels_had_before_still_read_and_say_where_they_moved(tmp_path
 def test_a_label_setting_written_twice_is_refused(tmp_path) -> None:
     with pytest.raises(ValueError, match="`labels: who_worked:` and `label_work:`"):
         a_project(tmp_path, lines=["label_work: true", "labels:", "  who_worked: true"])
-    with pytest.raises(ValueError, match="takes who_worked, groups, offer, exclude, not hide"):
+    with pytest.raises(
+        ValueError, match="takes who_worked, groups, offer, exclude, findings, not hide"
+    ):
         a_project(tmp_path, lines=["labels:", "  hide: [x]"])
 
 
@@ -684,13 +686,59 @@ def test_a_command_can_say_which_of_its_codes_mean_it_did_not_run(tmp_path) -> N
     assert project.command_lists == {"both": ("test-fast", "lint")}
 
 
+def test_a_command_can_say_which_files_cannot_change_its_result(tmp_path) -> None:
+    [project] = a_project(
+        tmp_path,
+        lines=[
+            "commands:",
+            "  e2e: {run: make e2e, unaffected_by: [docs/**, '**/*.md']}",
+            "  lint: make lint",
+        ],
+    )
+
+    assert project.commands == {"e2e": "make e2e", "lint": "make lint"}
+    assert project.commands_unaffected_by == {"e2e": ("docs/**", "**/*.md")}
+
+
+def test_an_inspection_can_say_which_files_it_reads(tmp_path) -> None:
+    [project] = a_project(
+        tmp_path,
+        lines=[
+            "inspections:",
+            "  layering: {file: NOTES/layering.md, paths: [services/**, api/**]}",
+            "  proof: NOTES/proof.md",
+        ],
+    )
+
+    assert project.inspection_paths == {"layering": ("services/**", "api/**")}
+    assert set(project.inspections) == {"layering", "proof"}
+
+
+@pytest.mark.parametrize(
+    ("lines", "said"),
+    [
+        (["commands:", "  e2e: {run: make e2e, unaffected_by: docs}"], "is a list of paths"),
+        (["commands:", "  e2e: {run: make e2e, unaffected_by: []}"], "is a list of paths"),
+        (["commands:", "  e2e: {run: make e2e, unaffected_by: [/docs]}"], "from the top of"),
+        (["inspections:", "  proof: {file: NOTES/proof.md, paths: services}"], "list of paths"),
+        (["inspections:", "  proof: {file: NOTES/proof.md, paths: ['../x']}"], "from the top"),
+    ],
+)
+def test_paths_are_read_strictly(tmp_path, lines: list[str], said: str) -> None:
+    with pytest.raises(ValueError, match=re.escape(said)):
+        a_project(tmp_path, lines=lines)
+
+
 @pytest.mark.parametrize(
     ("spec", "said"),
     [
         ("{not_run: [2]}", "needs `run:`"),
         ("{run: make x, not_run: two}", "list of exit codes"),
         ("{run: make x, not_run: [0]}", "list of exit codes"),
-        ("{run: make x, retry: 3}", "takes `run:`, `not_run:` and `timeout:`, not retry"),
+        (
+            "{run: make x, retry: 3}",
+            "takes `run:`, `not_run:`, `timeout:` and `unaffected_by:`, not retry",
+        ),
     ],
 )
 def test_a_command_written_out_is_read_strictly(tmp_path, spec: str, said: str) -> None:
@@ -848,15 +896,22 @@ def test_commit_options_must_be_a_mapping(tmp_path) -> None:
         a_project(tmp_path, lines=["commit_options: [fast]"])
 
 
-def test_findings_are_no_longer_read_and_a_file_naming_them_still_starts(tmp_path) -> None:
-    """They labelled a task when an inspection's answer said one of them, and
-    nothing read those labels back. Refusing the file would keep the control
-    plane from starting over a line that now does nothing."""
+def test_a_project_says_what_a_finding_looks_like_in_its_own_words(tmp_path) -> None:
+    """Under `labels:`, where the other label settings are; the key it had at
+    the top of the project is still read, and said to have moved."""
     [project] = a_project(tmp_path, lines=["label_findings:", '  - "status: candidate"'])
     [inside] = a_project(tmp_path, lines=["labels:", '  findings: ["status: candidate"]'])
+    [none] = a_project(tmp_path, lines=["labels:", "  who_worked: true"])
 
-    assert any("`label_findings:` is no longer read" in said for said in project.older)
-    assert any("`labels: findings:` is no longer read" in said for said in inside.older)
+    assert project.label_findings == inside.label_findings == ("status: candidate",)
+    assert any("`label_findings:` is now `labels: findings:`" in said for said in project.older)
+    assert inside.older == [] or not any("findings" in said for said in inside.older)
+    assert none.label_findings == ()
+
+
+def test_a_finding_phrase_with_a_colon_left_unquoted_is_said(tmp_path) -> None:
+    with pytest.raises(ValueError, match="one with a colon needs quotes"):
+        a_project(tmp_path, lines=["labels:", "  findings: [status: candidate]"])
 
 
 def test_transitions_are_read_with_what_they_carry(tmp_path) -> None:
