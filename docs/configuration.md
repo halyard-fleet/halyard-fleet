@@ -110,7 +110,7 @@ better than one that ends on `make: *** … Error 1`.
 
 Two keys keep a transition that comes round again from repeating itself, both off unless
 written: `unaffected_by:` on a command — the paths that cannot change its result — and
-`paths:` on an inspection — the files it reads. See
+`paths:` on an inspection — the files it reads — or `unaffected_by:` there too. See
 [what a transition's inspections read](transitions.md#an-inspection-can-say-which-files-it-reads)
 and [what cannot change a command's result](transitions.md#a-command-can-say-what-cannot-change-its-result).
 

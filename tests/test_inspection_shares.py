@@ -442,6 +442,30 @@ async def test_an_inspection_runs_again_when_a_file_under_its_paths_changed(
     assert "not run again" not in sent
 
 
+SPARED = {"proof": ("NOTES/**",)}
+
+
+async def test_an_inspection_can_say_it_the_other_way_round(tmp_path: Path) -> None:
+    """Which files cannot change its answer: it is not run again while nothing
+    else changed, and a directory nobody listed runs it."""
+    repo = a_branch(tmp_path)
+    kept = tmp_path / "shares.json"
+    await close(repo, kept, Asking({"proof": "no finding here"}), inspections_unaffected=SPARED)
+    (repo / "NOTES" / "report.md").write_text("# what was done\n")
+    asker = Asking()
+
+    sent = await close(repo, kept, asker, inspections_unaffected=SPARED)
+
+    assert set(asker.asked) == {"claims"}
+    assert " · not run again · nothing changed but files under NOTES/** since " in sent
+
+    (repo / "brand_new").mkdir()
+    (repo / "brand_new" / "module.py").write_text("x = 1\n")
+    again = Asking()
+    await close(repo, kept, again, inspections_unaffected=SPARED)
+    assert "proof" in again.asked
+
+
 async def test_an_answer_too_long_to_keep_whole_is_not_sent_on_as_the_answer(
     tmp_path: Path,
 ) -> None:

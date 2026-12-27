@@ -714,6 +714,30 @@ def test_an_inspection_can_say_which_files_it_reads(tmp_path) -> None:
     assert set(project.inspections) == {"layering", "proof"}
 
 
+def test_an_inspection_can_say_which_files_cannot_change_its_answer(tmp_path) -> None:
+    [project] = a_project(
+        tmp_path,
+        lines=[
+            "inspections:",
+            "  layering: {file: NOTES/layering.md, unaffected_by: [NOTES/**, tests/e2e/**]}",
+        ],
+    )
+
+    assert project.inspections_unaffected_by == {"layering": ("NOTES/**", "tests/e2e/**")}
+    assert project.inspection_paths == {}
+
+
+def test_an_inspection_that_says_both_is_refused(tmp_path) -> None:
+    with pytest.raises(ValueError, match="not both"):
+        a_project(
+            tmp_path,
+            lines=[
+                "inspections:",
+                "  layering: {file: NOTES/layering.md, paths: [api/**], unaffected_by: [docs/**]}",
+            ],
+        )
+
+
 @pytest.mark.parametrize(
     ("lines", "said"),
     [

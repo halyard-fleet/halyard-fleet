@@ -5087,6 +5087,7 @@ class TelegramChannel:
                 shares=self._kept_for(found.name, SHARES_FILE),
                 base=found.base or "",
                 paths=found.inspection_paths,
+                inspections_unaffected=found.inspections_unaffected_by,
                 passed=self._kept_for(found.name, PASSES_FILE),
                 unaffected=found.commands_unaffected_by,
                 carried=status.inspection_answered if status is not None else None,

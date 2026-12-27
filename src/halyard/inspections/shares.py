@@ -21,8 +21,9 @@ things wherever it runs: one that looks at less for some transition is another
 inspection, under a name of its own.
 
 An inspection that names its `paths:` does not run while nothing under them has
-changed since its mark. Its last answer goes on in its place, said to be from
-then — see `untouched`.
+changed since its mark — nor one that names what it is `unaffected_by:`, while
+nothing else has. Its last answer goes on in its place, said to be from then —
+see `untouched`.
 
 It is handed its own last answer too, with the range that answer was on. An
 open finding, or a range it could not measure, is carried by the inspection
@@ -234,6 +235,7 @@ def untouched(
     mark: Mark | None,
     paths: Sequence[str],
     *,
+    unaffected_by: Sequence[str] = (),
     base: frame.Base | None,
     now: frame.Tree,
 ) -> str:
@@ -241,7 +243,12 @@ def untouched(
     on what its last answer was given, nothing under them having changed since
     — or empty when it has to run.
 
-    It runs whenever that cannot be said for certain: it names no paths, has
+    One that names what it is `unaffected_by` instead is asked the other way
+    round: whether anything changed that is not under those. That is the form
+    for an inspection that reads most of a project, where a list of what it
+    reads would leave out the directory added next month.
+
+    It runs whenever that cannot be said for certain: it names neither, has
     no mark here or no answer in it, the files of its mark are gone, or git
     cannot compare the two. And when its answer was too long to keep whole:
     half an answer is not sent on as the answer.
@@ -251,21 +258,26 @@ def untouched(
     differs from the base as it is now: what came in with the merge and
     nothing else is the base's, and leaves the inspection where it was.
     """
-    if not paths or mark is None or not mark.answer or len(mark.answer) >= ANSWER_LIMIT:
+    if not (paths or unaffected_by) or mark is None or not mark.answer:
         return ""
-    if not frame.kept(project, mark.tree):
+    if len(mark.answer) >= ANSWER_LIMIT or not frame.kept(project, mark.tree):
         return ""
-    since = frame.touched(project, mark.tree, now.content_id, under=paths)
+    which = {"under": paths} if paths else {"outside": unaffected_by}
+    since = frame.touched(project, mark.tree, now.content_id, **which)
     if since is None:
         return ""
     if since and base is not None and mark.base and mark.base != base.commit:
-        ours = frame.touched(project, base.commit, now.content_id, under=paths)
+        ours = frame.touched(project, base.commit, now.content_id, **which)
         if ours is None:
             return ""
         since = tuple(name for name in since if name in set(ours))
     if since:
         return ""
-    return (
-        f"nothing under its paths changed since {_when(mark.at)} · its answer then, "
-        f"{_ran_for(mark)}" + (f", on {mark.given}" if mark.given else "")
+    why = (
+        "nothing under its paths changed"
+        if paths
+        else f"nothing changed but files under {', '.join(unaffected_by)}"
+    )
+    return f"{why} since {_when(mark.at)} · its answer then, {_ran_for(mark)}" + (
+        f", on {mark.given}" if mark.given else ""
     )

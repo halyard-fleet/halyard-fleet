@@ -384,6 +384,10 @@ class Project:
     #: [services/**]`. A transition does not run one again while nothing under
     #: them changed since it last read; its last answer goes on instead.
     inspection_paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The same said the other way round — `unaffected_by: [docs/**]` — for an
+    #: inspection that reads most of the project: it is not run again while
+    #: every file changed since it last read is under these.
+    inspections_unaffected_by: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The commands that say which files cannot change their result, by name —
     #: `unaffected_by: [docs/**]`. A transition does not run one again while it
     #: last passed here and every file changed since is among those.
@@ -510,7 +514,7 @@ def _spelled(project: str, body: dict, new: str, old: str, where: str) -> tuple[
 
 
 #: What an inspection written as a mapping may say.
-_INSPECTION_FIELDS = ("file", "model", "effort", "paths")
+_INSPECTION_FIELDS = ("file", "model", "effort", "paths", "unaffected_by")
 
 
 def _inspections_from(project: str, value: Any) -> tuple[dict[str, Path], dict[str, ModelChoice]]:
@@ -584,16 +588,28 @@ def _path_patterns_from(where: str, key: str, value: Any) -> tuple[str, ...]:
     return patterns
 
 
-def _inspection_paths_from(project: str, value: Any) -> dict[str, tuple[str, ...]]:
+def _inspection_paths_from(
+    project: str, value: Any, key: str = "paths"
+) -> dict[str, tuple[str, ...]]:
     """The inspections that say which files they read, by name — `paths:` in
-    one written as a mapping. See `halyard.inspections.shares.untouched`."""
-    return {
-        str(name).strip(): _path_patterns_from(
-            f"Project {project!r}: inspection {str(name)!r}", "paths", where["paths"]
+    one written as a mapping — or, with `unaffected_by`, which files cannot
+    change their answer. One or the other: an inspection that says both is
+    refused, since which of them decides would be anybody's guess. See
+    `halyard.inspections.shares.untouched`."""
+    found = {}
+    for name, where in (value if isinstance(value, dict) else {}).items():
+        if not isinstance(where, dict) or key not in where:
+            continue
+        if "paths" in where and "unaffected_by" in where:
+            raise ValueError(
+                f"Project {project!r}: inspection {str(name)!r} has `paths:` and "
+                "`unaffected_by:` — say which files it reads, or which cannot change its "
+                "answer, not both."
+            )
+        found[str(name).strip()] = _path_patterns_from(
+            f"Project {project!r}: inspection {str(name)!r}", key, where[key]
         )
-        for name, where in (value if isinstance(value, dict) else {}).items()
-        if isinstance(where, dict) and "paths" in where
-    }
+    return found
 
 
 def _unaffected_from(project: str, value: Any) -> dict[str, tuple[str, ...]]:
@@ -1640,6 +1656,7 @@ def projects_from_yaml(text: str) -> list[Project]:
                 inspections=inspections,
                 inspection_models=inspection_models,
                 inspection_paths=_inspection_paths_from(project, written),
+                inspections_unaffected_by=_inspection_paths_from(project, written, "unaffected_by"),
                 commands_unaffected_by=_unaffected_from(project, body.get("commands")),
                 transitions=transitions,
                 workflows=_workflows_from(

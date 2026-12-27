@@ -332,6 +332,20 @@ The patterns are git's, read from the top of the repository: `services/**`,
 in, a file counts only if it also differs from the base as it is now, so what
 the merge brought and the branch did not touch runs nothing again.
 
+An inspection that reads most of a project says it the other way round, as a
+command does: which files cannot change its answer.
+
+```yaml
+inspections:
+  layering:
+    file: NOTES/inspections/layering.md
+    unaffected_by: [docs/**, NOTES/**]
+```
+
+It is then not run again while every file changed since its mark is under
+those, and a directory added next month runs it without anybody remembering to
+list it. One or the other: an inspection that says both is refused.
+
 This is decided from the files and nothing else. Halyard does not read whether
 the last answer found something: a finding still open travels in the carried
 answer, where whoever receives the message reads it. An inspection without

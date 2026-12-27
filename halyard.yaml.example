@@ -271,6 +271,8 @@ projects:
     #   layering:                        # one that says which files it reads: a transition does
     #     file: NOTES/halyard/inspections/layering.md   # not run it again while none of them changed
     #     paths: [services/**, api/**]   # since it last read, and sends on its last answer instead
+    #     # or the other way round, for one that reads most of the project (not both):
+    #     # unaffected_by: [docs/**]
     # transitions:
     #   reviewed: {to: navigator}        # the reply alone, with no prompt of its own
     #   review:
