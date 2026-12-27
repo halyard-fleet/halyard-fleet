@@ -3670,7 +3670,195 @@ async def test_a_transition_s_inspections_read_their_share_of_the_project_s_bran
     assert " · 1 file changed, " in second
     assert "last answer here, at " in second and runner.says in second
     kept = channel._kept_for("alpha-engine", SHARES_FILE)
-    assert kept is not None and "281-power-gen-minor-fixes|close|proof" in kept.read_text()
+    assert kept is not None and "281-power-gen-minor-fixes||proof" in kept.read_text()
+
+
+def findings_in(channel: TelegramChannel) -> None:
+    """The project's inspections say `status: candidate` when they found something."""
+    found = channel._repositories["alpha-engine"]
+    channel._repositories["alpha-engine"] = replace(found, label_findings=("status: candidate",))
+
+
+async def test_an_inspection_that_finds_something_labels_its_task(
+    tmp_path: Path, wired, monkeypatch
+) -> None:
+    """Off to one side: the answer arrives as it always did, and the task gets
+    the inspection's label."""
+    channel, api, runner, repo = wired
+    inspections_in(channel, repo, tmp_path, proof="# proof")
+    findings_in(channel)
+    tracker = behind_a_tracker(channel, monkeypatch, Tracker(labels=("backend",)))
+    runner.says = "proof · alpha-engine#281 · status: candidate"
+
+    await channel._handle_callback(pressed_inspection("proof"))
+    await settled(channel)
+
+    assert tracker.added == [(281, "halyard:proof")]
+    assert api.sent[-1]["text"].startswith("<b>proof</b>")
+
+
+async def test_a_findings_label_already_on_the_task_is_not_written_again(
+    tmp_path: Path, wired, monkeypatch
+) -> None:
+    channel, _, runner, repo = wired
+    inspections_in(channel, repo, tmp_path, proof="# proof")
+    findings_in(channel)
+    tracker = behind_a_tracker(channel, monkeypatch, Tracker(labels=("halyard:proof",)))
+    runner.says = "proof · status: candidate"
+
+    await channel._handle_callback(pressed_inspection("proof"))
+    await settled(channel)
+
+    assert tracker.added == []
+
+
+async def test_a_transition_labels_like_an_inspection_run_by_hand(
+    tmp_path: Path, wired, monkeypatch
+) -> None:
+    """The same inspection, so the same label — transitions are no exception."""
+    channel, _, runner, repo = wired
+    transitions_in(
+        channel, repo, tmp_path, runner, discovery={"inspections": ("proof",), "to": "xrev"}
+    )
+    findings_in(channel)
+    tracker = behind_a_tracker(channel, monkeypatch, Tracker())
+    runner.says = "proof · status: candidate"
+
+    await channel._run_transition("discovery", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+
+    assert tracker.added == [(281, "halyard:proof")]
+
+
+async def reviewer_said(channel: TelegramChannel, text: str) -> None:
+    """The reviewer's reply arriving the way the relay brings it."""
+    await channel.send_message(
+        "id-rev",
+        text,
+        agent_id="claude-code",
+        session_name="alpha-engine-xreview",
+        project="alpha-engine",
+    )
+    await settled(channel)
+
+
+async def test_a_transition_pressed_again_after_it_was_sent_back_is_the_next_round(
+    tmp_path: Path, wired
+) -> None:
+    """It says its round, sends the follow-up prompt and carries what the
+    reviewer answered — to the reviewer, and to the inspections."""
+    channel, _, runner, repo = wired
+    (repo / "NOTES").mkdir(exist_ok=True)
+    wrote(repo, "NOTES/again.md", "Only what changed since your answer.")
+    transitions_in(
+        channel,
+        repo,
+        tmp_path,
+        runner,
+        review={
+            "prompt": Path("NOTES/review.md"),
+            "followup_prompt": Path("NOTES/again.md"),
+            "inspections": ("proof",),
+            "to": "xrev",
+        },
+    )
+
+    await channel._run_transition("review", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+    await channel.send_message(
+        "id-rev",
+        "Reading the loader now.",
+        agent_id="claude-code",
+        session_name="alpha-engine-xreview",
+        project="alpha-engine",
+        quiet=True,
+    )
+    await reviewer_said(channel, "A2 is open: the loader has no test.\n\nback")
+    await reviewer_said(channel, "Something else, later.")
+    await channel._run_transition("review", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+
+    (_, first), (_, second) = runner.sent
+    assert "try to break it" in first and "Round:" not in first
+    assert "Only what changed since your answer." in second
+    assert "try to break it" not in second
+    assert "\n- Round: 2\n" in second
+    assert "A2 is open: the loader has no test." in second
+    assert "Something else, later." not in second
+    assert "Reading the loader now." not in second
+    assert "answer to round 1, from " in runner.asked[1]
+    assert "A2 is open: the loader has no test." in runner.asked[1]
+
+
+async def test_a_transition_pressed_again_after_any_other_answer_is_a_first_one(
+    tmp_path: Path, wired
+) -> None:
+    """A project whose prompts ask for no decision sees what it always saw."""
+    channel, _, runner, repo = wired
+    (repo / "NOTES").mkdir(exist_ok=True)
+    wrote(repo, "NOTES/again.md", "Only what changed since your answer.")
+    review = {
+        "prompt": Path("NOTES/review.md"),
+        "followup_prompt": Path("NOTES/again.md"),
+        "to": "xrev",
+    }
+    transitions_in(channel, repo, tmp_path, runner, review=review)
+
+    await channel._run_transition("review", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+    await reviewer_said(channel, "Looks fine to me.")
+    await channel._run_transition("review", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+
+    (_, _), (_, second) = runner.sent
+    assert "try to break it" in second and "Round:" not in second
+
+
+async def test_an_inspection_run_by_hand_reads_and_moves_the_work_s_mark(
+    tmp_path: Path, wired
+) -> None:
+    """Told its share and handed its last answer, as a transition's is — and
+    the transition after it reads from where the hand-run one stopped."""
+    from halyard.channels.telegram.adapter import SHARES_FILE
+
+    channel, _, runner, repo = wired
+    transitions_in(channel, repo, tmp_path, runner, close={"inspections": ("proof",), "to": "xrev"})
+
+    await channel._run_inspection("proof", CHAT, None)
+    wrote(repo, "port.py", "class Port: ...\n")
+    await channel._run_inspection("proof", CHAT, None)
+    wrote(repo, "port.py", "class Port:\n    rows = 1\n")
+    await channel._run_transition("close", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+
+    first, second, third = runner.asked
+    assert "\n- Base: " in first
+    assert "Since this inspection last ran here: it has not, on this branch" in first
+    assert "\n- Since this inspection last ran here: " in second
+    assert "last answer here, at " in second and ", run by hand" in second
+    assert " · 1 file changed, " in third and ", run by hand" in third
+    kept = channel._kept_for("alpha-engine", SHARES_FILE)
+    assert kept is not None and '"transition": "close"' in kept.read_text()
+
+
+async def test_an_inspection_not_run_again_says_so_in_the_chat(tmp_path: Path, wired) -> None:
+    channel, api, runner, repo = wired
+    transitions_in(channel, repo, tmp_path, runner, close={"inspections": ("proof",), "to": "xrev"})
+    found = channel._repositories["alpha-engine"]
+    channel._repositories["alpha-engine"] = replace(found, inspection_paths={"proof": ("src/**",)})
+
+    await channel._run_transition("close", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+    wrote(repo, "NOTES/report.md", "# what was done\n")
+    await channel._run_transition("close", CHAT, None, f"tg:{APPROVER}")
+    await settled(channel)
+
+    assert len(runner.asked) == 1
+    (_, _), (_, second) = runner.sent
+    assert "Inspection proof — NOTES/proof.md @ " in second
+    assert " · not run again · nothing under its paths changed since " in second
+    assert runner.says in second
+    assert any("<b>proof</b>: not run again" in sent["text"] for sent in api.sent)
 
 
 class CheckAsking:

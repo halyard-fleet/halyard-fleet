@@ -257,8 +257,9 @@ run — per phase, inside the phases — and the envelope's `Round: n/…` count
 same number. A round is counted as the turn carrying the step starts, so an answer back in
 seconds marks its own round and is weighed with it counted. A step that reached nobody, or
 whose turn ended without an answer, gives its round back: sending it again is the same
-round. A transition pressed by hand is not part of a run and counts nothing: it sends
-its own prompt every time, and says no round. Two steps naming one transition do not share
+round. A transition pressed by hand is not part of a run and counts nothing against these:
+it has rounds of its own only while it keeps being sent back — see
+[Rounds](transitions.md#rounds). Two steps naming one transition do not share
 a count either.
 
 A step that would go past its rounds does not go: the run stops, and the chat offers to

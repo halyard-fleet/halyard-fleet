@@ -113,6 +113,9 @@ class Result:
     #: The limit it ran out of, in seconds, when it ran out of time — said with
     #: it, so a stop at ten minutes reads as a limit and not as a hang.
     limit: float | None = None
+    #: When it was not run this time: when it last passed here, and why that
+    #: still stands — see `halyard.commands.passes`. Empty for one that ran.
+    passed_before: str = ""
 
 
 def limit_said(seconds: float) -> str:
@@ -128,6 +131,9 @@ def limit_said(seconds: float) -> str:
 
 #: How a command ended, as the line after it says and a transition reads it.
 PASSED, FAILED, NOT_RUN = "passed", "failed", "not run"
+#: Not run this time, on the strength of a pass kept from before. A word of its
+#: own: it is neither a pass on the files as they are now, nor no result.
+PASSED_BEFORE = "passed before"
 
 
 def outcome(result: Result, not_run: Sequence[int] = ()) -> str:
@@ -144,6 +150,8 @@ def outcome(result: Result, not_run: Sequence[int] = ()) -> str:
       know that its 2 means "nothing here to run" and not "red".
     """
     code = result.exit_code
+    if result.passed_before:
+        return PASSED_BEFORE
     if result.timed_out or result.stopped or code is None:
         return NOT_RUN
     if code == 0:
@@ -425,6 +433,10 @@ def summary(name: str, line: str, result: Result, not_run: Sequence[int] = ()) -
     before that travels separately, for whoever needs more than the line.
     """
     ended = outcome(result, not_run)
+    if result.passed_before:
+        # Never the sentence of a command that ran: whoever reads it must not
+        # take it for a pass on the files as they are now.
+        return f"Not run again {name}: {line} · {result.passed_before}"
     if result.stopped:
         how = f"stopped from the chat after {result.seconds:.0f}s ({ended})"
     elif result.timed_out and result.limit is not None:

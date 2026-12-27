@@ -359,6 +359,10 @@ class Project:
     #: time that seat works on it — `navigator:claude`. Off unless asked for:
     #: it writes to somebody's issue tracker on its own. See `tasks.attribution`.
     label_work: bool = False
+    #: What an inspection's answer says when it found something, in the
+    #: project's own words. An answer that says one is kept as a finding and
+    #: puts `halyard:<inspection>` on the task. None written, nothing is.
+    label_findings: tuple[str, ...] = ()
     #: The extra round this project asks for before closing a piece of work,
     #: offered on the card a commit option makes. `None` means no such round
     #: exists here, and `/commit` is unchanged.
@@ -376,6 +380,14 @@ class Project:
     #: others, and whatever these leave unsaid, run on the machine's
     #: `HALYARD_INSPECTION_MODEL` and `HALYARD_INSPECTION_EFFORT`.
     inspection_models: dict[str, ModelChoice] = field(default_factory=dict)
+    #: The inspections that say which files they read, by name — `paths:
+    #: [services/**]`. A transition does not run one again while nothing under
+    #: them changed since it last read; its last answer goes on instead.
+    inspection_paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    #: The commands that say which files cannot change their result, by name —
+    #: `unaffected_by: [docs/**]`. A transition does not run one again while it
+    #: last passed here and every file changed since is among those.
+    commands_unaffected_by: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: How a reply is handed from one seat to another here, by name — see
     #: `Transition`. Empty unless configured.
     transitions: dict[str, Transition] = field(default_factory=dict)
@@ -498,7 +510,7 @@ def _spelled(project: str, body: dict, new: str, old: str, where: str) -> tuple[
 
 
 #: What an inspection written as a mapping may say.
-_INSPECTION_FIELDS = ("file", "model", "effort")
+_INSPECTION_FIELDS = ("file", "model", "effort", "paths")
 
 
 def _inspections_from(project: str, value: Any) -> tuple[dict[str, Path], dict[str, ModelChoice]]:
@@ -550,6 +562,51 @@ def _inspections_from(project: str, value: Any) -> tuple[dict[str, Path], dict[s
         if chosen != ModelChoice():
             models[str(name).strip()] = chosen
     return files, models
+
+
+def _path_patterns_from(where: str, key: str, value: Any) -> tuple[str, ...]:
+    """A list of path patterns, as git reads them from the top of the
+    repository — `docs/**`, `**/*.sql`. Strict, since a pattern nobody can
+    match would leave an inspection or a command quietly running every time,
+    or never."""
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(entry, str) and entry.strip() for entry in value)
+    ):
+        raise ValueError(f"{where}: `{key}:` is a list of paths, like [docs/**].")
+    patterns = tuple(dict.fromkeys(entry.strip() for entry in value))
+    if stray := [entry for entry in patterns if entry.startswith(("/", ":", "!", "~", ".."))]:
+        raise ValueError(
+            f"{where}: `{key}:` takes paths from the top of the repository, like docs/**, "
+            f"not {', '.join(stray)}."
+        )
+    return patterns
+
+
+def _inspection_paths_from(project: str, value: Any) -> dict[str, tuple[str, ...]]:
+    """The inspections that say which files they read, by name — `paths:` in
+    one written as a mapping. See `halyard.inspections.shares.untouched`."""
+    return {
+        str(name).strip(): _path_patterns_from(
+            f"Project {project!r}: inspection {str(name)!r}", "paths", where["paths"]
+        )
+        for name, where in (value if isinstance(value, dict) else {}).items()
+        if isinstance(where, dict) and "paths" in where
+    }
+
+
+def _unaffected_from(project: str, value: Any) -> dict[str, tuple[str, ...]]:
+    """The commands that say which files cannot change their result, by name
+    — `unaffected_by:` in one written as a mapping. See
+    `halyard.commands.passes`."""
+    return {
+        str(name): _path_patterns_from(
+            f"Project {project!r}: command {str(name)!r}", "unaffected_by", spec["unaffected_by"]
+        )
+        for name, spec in (value if isinstance(value, dict) else {}).items()
+        if isinstance(spec, dict) and "unaffected_by" in spec
+    }
 
 
 #: A transition's name rides in a button, where Telegram allows 64 bytes of
@@ -1120,11 +1177,14 @@ def _limit_from(where: str, value: Any) -> float:
 def _command_with_codes(
     project: str, name: str, spec: dict
 ) -> tuple[str, tuple[int, ...], float | None]:
-    """`{run: <line>, not_run: [<exit code>, ...], timeout: 30m}`, read strictly."""
+    """`{run: <line>, not_run: [<exit code>, ...], timeout: 30m}`, read strictly.
+    `unaffected_by:` is read apart — see `_unaffected_from`."""
     where = f"Project {project!r}: command {name!r}"
-    if stray := sorted(str(key) for key in spec if key not in ("run", "not_run", "timeout")):
+    known = ("run", "not_run", "timeout", "unaffected_by")
+    if stray := sorted(str(key) for key in spec if key not in known):
         raise ValueError(
-            f"{where} takes `run:`, `not_run:` and `timeout:`, not {', '.join(stray)}."
+            f"{where} takes `run:`, `not_run:`, `timeout:` and `unaffected_by:`, "
+            f"not {', '.join(stray)}."
         )
     line = spec.get("run")
     if not isinstance(line, str) or not line.strip():
@@ -1237,13 +1297,10 @@ _LABELS_FIELDS: dict[str, tuple[str | None, str | None]] = {
     "groups": ("label_groups", None),
     "offer": (None, None),
     "exclude": ("labels_exclude", None),
+    # What an inspection's answer says when it found something, in the
+    # project's own words: one of them puts `halyard:<inspection>` on the task.
+    "findings": ("label_findings", None),
 }
-
-#: What findings were written under, before they were taken out. An
-#: inspection's answer saying one of a project's phrases put `halyard:<name>` on
-#: the task; nothing read those labels back. A file still saying so is told
-#: rather than refused: refusing it would keep the control plane from starting.
-_FINDINGS_ONCE = ("label_findings", "findings")
 
 
 def _labels_block(project: str, body: dict, older: list[str]) -> dict[str, Any]:
@@ -1254,6 +1311,7 @@ def _labels_block(project: str, body: dict, older: list[str]) -> dict[str, Any]:
           groups: {level: [level::1, level::2]}
           offer: [andon, rework]      # what /label offers; empty means all
           exclude: [wontfix]          # what /label never offers
+          findings: ["status: candidate"]   # an answer saying one labels the task
 
     Each was a key of its own before, and each is still read — with a sentence
     saying where it moved, and refused alongside its new place. A plain list
@@ -1270,18 +1328,11 @@ def _labels_block(project: str, body: dict, older: list[str]) -> dict[str, Any]:
     else:
         raise ValueError(f"Project {project!r}: `labels:` must be a mapping.")
     allowed = {*_LABELS_FIELDS, *(inside for _, inside in _LABELS_FIELDS.values() if inside)}
-    if stray := sorted(str(key) for key in block if key not in allowed | {"findings"}):
+    if stray := sorted(str(key) for key in block if key not in allowed):
         raise ValueError(
             f"Project {project!r}: `labels:` takes {', '.join(_LABELS_FIELDS)}, "
             f"not {', '.join(stray)}."
         )
-    top, inside = _FINDINGS_ONCE
-    for gone, written in ((f"`{top}:`", top in body), (f"`labels: {inside}:`", inside in block)):
-        if written:
-            older.append(
-                f"the project: {gone} is no longer read — inspection findings no longer "
-                "label tasks; it can be removed"
-            )
     found: dict[str, Any] = {}
     for key, (before, inside_before) in _LABELS_FIELDS.items():
         written = [
@@ -1306,6 +1357,22 @@ def _labels_block(project: str, body: dict, older: list[str]) -> dict[str, Any]:
             older.append(f"the project: {written[0][0]} is now `labels: {key}:`")
         found[key] = written[0][1] if written else None
     return found
+
+
+def _findings_from(project: str, value: Any) -> tuple[str, ...]:
+    """`labels: findings:` — a list of phrases. One with a colon has to be
+    quoted, or YAML reads it as a mapping, and that is said rather than taken
+    for no phrase at all."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(
+            f"Project {project!r}: `labels: findings:` is a list of phrases; one with a "
+            'colon needs quotes, like "status: candidate".'
+        )
+    return tuple(item.strip() for item in value if item.strip())
 
 
 def _patterns_from(project: str, key: str, value: Any) -> tuple[str, ...]:
@@ -1567,10 +1634,13 @@ def projects_from_yaml(text: str) -> list[Project]:
                 labels_exclude=_patterns_from(project, "labels: exclude", tagged["exclude"]),
                 label_groups=label_groups,
                 label_work=_as_flag(project, "labels: who_worked", tagged["who_worked"]),
+                label_findings=_findings_from(project, tagged["findings"]),
                 confirmation=_confirmation_from(project, body.get("confirmation")),
                 post_mortems=_post_mortems_from(project, body.get("post_mortems")),
                 inspections=inspections,
                 inspection_models=inspection_models,
+                inspection_paths=_inspection_paths_from(project, written),
+                commands_unaffected_by=_unaffected_from(project, body.get("commands")),
                 transitions=transitions,
                 workflows=_workflows_from(
                     project,

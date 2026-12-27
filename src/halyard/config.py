@@ -212,8 +212,7 @@ class Settings(BaseSettings):
     #: project's `inspections:` names another. Unset, the channel's own choice.
     inspection_model: str | None = Field(default=None, validation_alias="HALYARD_INSPECTION_MODEL")
     #: How hard it thinks — `max`. Unset, the runtime's default for the model,
-    #: which is not the same for every model: in the catalog Claude Code 2.1.280
-    #: ships, `high` for Sonnet 5 and `medium` for Opus 5.5.
+    #: which is not the same for every model.
     inspection_effort: str | None = Field(
         default=None, validation_alias="HALYARD_INSPECTION_EFFORT"
     )

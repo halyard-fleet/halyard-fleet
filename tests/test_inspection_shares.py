@@ -76,7 +76,7 @@ async def close(repo: Path, kept: Path, asker: Asking, **more) -> str:
     """Take the close, and what reached the navigator."""
     delivery = Delivered()
     await transitions.take(
-        CLOSE,
+        more.pop("CLOSE", CLOSE),
         project=repo,
         context=["Work item: alpha-engine#501"],
         note="",
@@ -184,7 +184,8 @@ async def test_the_next_run_reads_what_changed_since_and_its_own_last_answer(
         line(asker.asked["proof"], "Since this inspection"),
     )
     assert re.search(
-        rf"This inspection's last answer here, at \w{{3}} \d+ \d\d:\d\d, on git diff {based} "
+        rf"This inspection's last answer here, at \w{{3}} \d+ \d\d:\d\d, "
+        rf"for transition close, on git diff {based} "
         rf"{first.content}:\n\ncandidate: port.py:1 has no test\n",
         asker.asked["proof"],
     )
@@ -253,7 +254,6 @@ async def test_a_mark_whose_files_are_gone_counts_from_its_commit(tmp_path: Path
     shares.keep(
         kept,
         "501-delivery",
-        "close",
         "proof",
         shares.Mark(
             at=datetime.now(UTC),
@@ -320,9 +320,7 @@ async def test_a_project_s_own_base_wins(tmp_path: Path) -> None:
     )
 
 
-def test_marks_are_kept_per_branch_transition_and_inspection_and_bounded(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_marks_are_kept_per_branch_and_inspection_and_bounded(tmp_path: Path, monkeypatch) -> None:
     kept = tmp_path / "shares.json"
     monkeypatch.setattr(shares, "MARKS", 2)
 
@@ -330,7 +328,6 @@ def test_marks_are_kept_per_branch_transition_and_inspection_and_bounded(
         shares.keep(
             kept,
             "501-delivery",
-            "close",
             name,
             shares.Mark(
                 at=datetime(2026, 11, 12, 15, minute, tzinfo=UTC),
@@ -343,9 +340,178 @@ def test_marks_are_kept_per_branch_transition_and_inspection_and_bounded(
         )
 
     assert sorted(json.loads(kept.read_text())) == [
-        "501-delivery|close|claims",
-        "501-delivery|close|destructive",
+        "501-delivery||claims",
+        "501-delivery||destructive",
     ]
-    mark = shares.last(kept, "501-delivery", "close", "destructive")
+    mark = shares.last(kept, "501-delivery", "destructive")
     assert mark is not None and len(mark.answer) == shares.ANSWER_LIMIT
-    assert shares.last(kept, "501-delivery", "review", "destructive") is None
+    assert shares.last(kept, "502-other", "destructive") is None
+
+
+REVIEW = Transition(name="review", inspections=("proof",))
+
+
+async def test_a_mark_is_the_work_s_whichever_transition_ran_the_inspection(
+    tmp_path: Path,
+) -> None:
+    """A delivery inspected on its way to review is not read whole again at
+    its close: the close reads what changed since, and is told which
+    transition the answer it is handed was for."""
+    repo = a_branch(tmp_path)
+    kept = tmp_path / "shares.json"
+    first = frame.tree(repo)
+    await close(repo, kept, Asking({"proof": "candidate: port.py:1 has no test"}), CLOSE=REVIEW)
+    (repo / "port.py").write_text("class Port:\n    rows = 1\n")
+    asker = Asking()
+
+    await close(repo, kept, asker)
+
+    assert f"git diff {first.content} " in line(asker.asked["proof"], "Since this inspection")
+    assert ", for transition review, on git diff " in asker.asked["proof"]
+    assert "it has not, on this branch" in line(asker.asked["claims"], "Since this inspection")
+
+
+def test_a_mark_kept_for_one_transition_before_is_still_read(tmp_path: Path) -> None:
+    """A branch under way when marks became the work's is not read whole
+    again: the newest of what its transitions each kept stands in."""
+    kept = tmp_path / "shares.json"
+    entry = {"head": "h", "tree": "t", "base": "", "given": "", "answer": "older"}
+    kept.write_text(
+        json.dumps(
+            {
+                "501-delivery|review|proof": {**entry, "at": "2026-11-12T15:00:00+00:00"},
+                "501-delivery|close|proof": {
+                    **entry,
+                    "at": "2026-11-12T16:00:00+00:00",
+                    "answer": "newer",
+                },
+                "501-delivery|close|claims": {**entry, "at": "2026-11-12T17:00:00+00:00"},
+            }
+        )
+    )
+
+    mark = shares.last(kept, "501-delivery", "proof")
+
+    assert mark is not None and (mark.answer, mark.transition) == ("newer", "close")
+
+
+PATHS = {"proof": ("*.py",)}
+
+
+async def test_an_inspection_whose_paths_did_not_change_is_not_run_again(
+    tmp_path: Path,
+) -> None:
+    """Its last answer goes on in its place, headed as from then, and its mark
+    stays where it was. One that names no paths runs, as it always did."""
+    repo = a_branch(tmp_path)
+    kept = tmp_path / "shares.json"
+    await close(repo, kept, Asking({"proof": "candidate: port.py:1 has no test"}), paths=PATHS)
+    marked = shares.last(kept, "501-delivery", "proof")
+    (repo / "NOTES" / "report.md").write_text("# what was done\n")
+    asker = Asking()
+    counted: list[int] = []
+
+    async def carried() -> None:
+        counted.append(1)
+
+    sent = await close(repo, kept, asker, paths=PATHS, carried=carried)
+
+    assert set(asker.asked) == {"claims"}
+    assert counted == [1]
+    assert re.search(
+        r"\nInspection proof — NOTES/proof\.md @ \w+ · not run again · nothing under its "
+        r"paths changed since \w{3} \d+ \d\d:\d\d · its answer then, for transition close, "
+        r"on git diff \w+ \w+:\n\ncandidate: port\.py:1 has no test\n",
+        sent,
+    )
+    assert shares.last(kept, "501-delivery", "proof") == marked
+
+
+async def test_an_inspection_runs_again_when_a_file_under_its_paths_changed(
+    tmp_path: Path,
+) -> None:
+    repo = a_branch(tmp_path)
+    kept = tmp_path / "shares.json"
+    await close(repo, kept, Asking(), paths=PATHS)
+    (repo / "port.py").write_text("class Port:\n    rows = 1\n")
+    asker = Asking()
+
+    sent = await close(repo, kept, asker, paths=PATHS)
+
+    assert set(asker.asked) == {"proof", "claims"}
+    assert "not run again" not in sent
+
+
+async def test_an_answer_too_long_to_keep_whole_is_not_sent_on_as_the_answer(
+    tmp_path: Path,
+) -> None:
+    repo = a_branch(tmp_path)
+    kept = tmp_path / "shares.json"
+    await close(repo, kept, Asking({"proof": "x" * (shares.ANSWER_LIMIT + 1)}), paths=PATHS)
+    asker = Asking()
+
+    await close(repo, kept, asker, paths=PATHS)
+
+    assert "proof" in asker.asked
+
+
+async def test_an_inspection_that_did_not_read_whole_runs_again_whatever_changed(
+    tmp_path: Path,
+) -> None:
+    """No mark was kept for it, so there is no answer to carry."""
+    repo = a_branch(tmp_path)
+    kept = tmp_path / "shares.json"
+    await close(repo, kept, Asking({"proof": None}), paths=PATHS)
+    asker = Asking()
+
+    await close(repo, kept, asker, paths=PATHS)
+
+    assert "proof" in asker.asked
+
+
+async def test_what_came_in_with_the_base_alone_does_not_run_it_again(tmp_path: Path) -> None:
+    """A file the merge brought, and the branch did not touch, is the base's:
+    it is the same as the base now. One the branch changed as well is not."""
+    repo = a_branch(tmp_path)
+    kept = tmp_path / "shares.json"
+    await close(repo, kept, Asking(), paths=PATHS)
+    git(repo, "switch", "-q", "main")
+    (repo / "other.py").write_text("x = 1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "on main meanwhile")
+    git(repo, "switch", "-q", "501-delivery")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    asker = Asking()
+
+    await close(repo, kept, asker, paths=PATHS)
+
+    assert set(asker.asked) == {"claims"}
+
+    (repo / "other.py").write_text("x = 2\n")
+    again = Asking()
+    await close(repo, kept, again, paths=PATHS)
+    assert "proof" in again.asked
+
+
+async def test_an_inspection_is_handed_what_the_round_before_was_answered_with(
+    tmp_path: Path,
+) -> None:
+    """A finding somebody has decided on is decided there, and the inspection
+    reads it rather than carry the finding round after round."""
+    repo = a_branch(tmp_path)
+    asker = Asking()
+
+    await close(
+        repo,
+        tmp_path / "shares.json",
+        asker,
+        round_number=2,
+        previous=transitions.Previous(
+            number=1, seat="nav (navigator)", sent="15:40", text="back\n\nA2 is a note.", at="15:52"
+        ),
+    )
+
+    assert (
+        "nav (navigator)'s answer to round 1, from 15:52:\n\nback\n\nA2 is a note.\n\n"
+        "Text to inspect:" in asker.asked["proof"]
+    )

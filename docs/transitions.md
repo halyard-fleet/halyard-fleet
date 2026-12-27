@@ -195,9 +195,13 @@ settings:
   HALYARD_INSPECTION_EFFORT: max      # low, medium, high, xhigh or max
 ```
 
-Without an effort, the runtime picks one, and not the same for every model: in
-the catalog Claude Code 2.1.280 ships, Sonnet 5 thinks at `high` unless told and
-Opus 5.5 at `medium`.
+Without an effort, the runtime picks one, and not the same for every model.
+
+**Staying on the current model.** `sonnet`, `opus` and `haiku` are Claude Code's own
+names for its newest model of each kind, so a setting written with one moves on when
+the CLI is updated, and nothing in `halyard.yaml` changes. A full model id — the
+`gpt-…` names Codex takes among them — stays where it is until somebody writes a
+newer one. This page names models only as examples, and does not follow each release.
 
 The model also says where an inspection runs, whichever agent's chat it is
 asked from: a model's name is one runtime's word. A `gpt-…` model runs on Codex,
@@ -271,8 +275,9 @@ The base is the remote's own default branch, `origin/HEAD`, or a local `main` or
 commit it shares with the base, so a base that moved on since does not show up
 as the branch undoing it.
 
-Each inspection is told its own share too: what changed since it last ran here,
-for this transition, and the answer it gave then, with the range it was on.
+Each inspection is told its own share too: what changed since it last ran on
+this branch, and the answer it gave then, with the range it was on and the
+transition it was for.
 
 ```
 - Since this inspection last ran here: Nov 11 15:47 · 28 files changed, … — git diff 46bba67e1181 9f8e7d6c5b4a
@@ -293,6 +298,77 @@ branch, the first time. A mark whose files git has since cleared counts from
 the commit under them, and a base merged in since is said, because its changes
 are then in the share. The navigator's message says which range each inspection
 was given, in its heading.
+
+The mark is the work's, not one transition's. A delivery inspected on its way to
+review is not read whole again at its close: whichever transition runs an
+inspection first reads the branch, and the next one reads what changed since.
+`/inspect` by hand is told the same two ranges, handed the same last answer, and
+moves the same mark. So an inspection reads the same things wherever it runs.
+One that looks at less for some transition is another inspection: give it a file
+and a name of its own.
+
+### An inspection can say which files it reads
+
+A close that comes round again for a line in a report ran every inspection
+again, the ones about code nobody had touched since among them. An inspection
+that names its `paths:` does not run while nothing under them has changed since
+its mark:
+
+```yaml
+inspections:
+  layering:
+    file: NOTES/inspections/layering.md
+    paths: [services/**, api/**]
+```
+
+Its last answer goes on in its place, and its heading says that it is one:
+
+```
+Inspection layering — NOTES/inspections/layering.md @ 1a2b3c4d · not run again · nothing under its paths changed since Nov 11 15:47 · its answer then, for transition close, on git diff 46bba67e1181 9f8e7d6c5b4a:
+```
+
+The patterns are git's, read from the top of the repository: `services/**`,
+`**/*.sql`, a directory's name for everything in it. After the base was merged
+in, a file counts only if it also differs from the base as it is now, so what
+the merge brought and the branch did not touch runs nothing again.
+
+This is decided from the files and nothing else. Halyard does not read whether
+the last answer found something: a finding still open travels in the carried
+answer, where whoever receives the message reads it. An inspection without
+`paths:` runs every time, which is right for any that reads the reply itself or
+the whole branch. It runs too whenever the question cannot be answered — no
+mark on this machine, no answer kept, files git has cleared — and always when
+run by `/inspect` or a commit option.
+
+## A finding can label the task
+
+A project says what its inspections' answers look like when they found
+something, in its own words — the words its inspection files have the model
+write:
+
+```yaml
+labels:
+  findings: ["status: candidate"]
+```
+
+An answer that says one of them, in any case, puts `halyard:<inspection>` on
+the task the branch is for — `halyard:proof` — and the phrase is kept with the
+run, in `inspection_runs.finding`. The inspection decides, from the project's
+settings, so one in a transition labels exactly as one run by `/inspect` or a
+commit option. So the tracker shows which inspections found something on which
+task, and the table shows how often each does:
+
+```sql
+SELECT inspection, COUNT(*) AS runs, COUNT(finding) AS found
+FROM inspection_runs GROUP BY inspection ORDER BY found DESC;
+```
+
+The label is written off to one side, with the forge token `/label` uses: the
+answer and the transition never wait on the tracker, a label already on the
+task is not written again, and one that could not be written is a line in the
+log. Halyard only adds. No phrases, no findings: a project that has not said
+what a finding looks like is never guessed for. An inspection
+[not run again](#an-inspection-can-say-which-files-it-reads) labels nothing.
 
 ## Every inspection can be kept
 
@@ -477,7 +553,33 @@ transition names commands themselves, so naming a list there is refused when the
 file is read, and so is a transition or a commit option naming a command that asks
 for a typed value: neither has anybody to ask.
 
-## Rounds are a workflow's
+### A command can say what cannot change its result
+
+A command runs every time its transition does, and that is the safe way round:
+one left out by mistake shows red as green. So nothing is skipped by naming
+what a command reads. A command can only name what it does not:
+
+```yaml
+commands:
+  e2e: {run: make test-e2e, unaffected_by: [docs/**, NOTES/**]}
+```
+
+A transition does not run it again when it last passed on this branch, as the
+same command line, and every file changed since is under those paths. Its line
+in the envelope is then not the line of a command that ran:
+
+```
+- Not run again e2e: make test-e2e · passed Nov 11 15:47 on content 46bba67e1181 · 1 file changed since, all under docs/**, NOTES/**
+```
+
+Anything else that changed runs it, and so does a last run that failed, a
+machine that has not seen it pass on this branch, and `/command` or a commit
+option, which always run what they are asked. A pass is kept only when the
+files stood the same after the transition's commands as before them. Leave the
+key off any command that reads the paths you would name — a guard over the
+notes directory is affected by the notes.
+
+## Rounds
 
 A reply sent back comes round again. When it does inside a
 [workflow](workflows.md), that is the step's next round: the envelope says which
@@ -496,8 +598,20 @@ agent is handed its own answer to the round before, ahead of the reply — so a
 reviewer asked again sees what it found last time rather than being set to find
 everything afresh. A transition without one sends its `prompt:` every round.
 
-A transition pressed by hand counts no rounds and says none. It is not part of a
-run, so there is no loop for a count to stop, and a `1/2` on it would be a
-workflow's word where there is no workflow: pressed twice, it sends its own
-`prompt:` twice. The rounds a workflow counts are its run's own, per step — see
-[Rounds stop a loop](workflows.md#rounds-stop-a-loop).
+An inspection is handed that answer as well, after its own last one. A finding
+somebody has since decided on is decided there, and the inspection can read
+that instead of bringing it back every round.
+
+A transition pressed by hand has rounds for as long as it keeps coming back:
+while the agent it went to ends its answer with the project's word for `back`
+or `wait` (see [decisions](workflows.md)). Pressed again on the same branch, it
+is then the next round — `Round: 2`, with no number to count against, since
+nothing stops it — sends its `followup_prompt:`, and carries that answer, which
+is the first thing the agent said after the round reached it. Any other answer
+ends it, and so does one that decides nothing: the next press is a first one,
+with `prompt:` in front and no round said. A project whose prompts ask for no
+decision sees every press as a first one, as it always was. A round nobody
+answered is the same round when pressed again.
+
+The rounds a workflow counts are its run's own, per step, and they are what
+stops a loop — see [Rounds stop a loop](workflows.md#rounds-stop-a-loop).

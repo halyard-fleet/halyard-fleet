@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from halyard.inspections.spec import (
     Gated,
     Keeper,
     Kept,
+    Labeller,
     NotRun,
     StoppedError,
     Trace,
@@ -24,13 +26,43 @@ from halyard.inspections.spec import (
 logger = logging.getLogger(__name__)
 
 
+#: What a finding puts on the task: Halyard's corner of the tracker, then the
+#: inspection's name — `halyard:claims`. One colon, not a scope; see
+#: `halyard.tasks.attribution` for why.
+LABEL_PREFIX = "halyard:"
+
+
+def finding(answer: str, findings: Sequence[str]) -> str | None:
+    """Which of the project's finding phrases an answer says, if any.
+
+    In the project's own words, as its inspection files have the model write
+    them — `status: candidate` — matched regardless of case; the first that
+    matches. No phrases, no finding: a project that has not said what a
+    finding looks like is never guessed for.
+    """
+    said = answer.casefold()
+    return next(
+        (phrase for phrase in findings if phrase.strip() and phrase.casefold() in said), None
+    )
+
+
 def prompt(
-    instructions: str, *, context: list[str], note: str, text: str, earlier: str = ""
+    instructions: str,
+    *,
+    context: list[str],
+    note: str,
+    text: str,
+    earlier: str = "",
+    answered: str = "",
 ) -> str:
     """One inspection's turn: its own instructions, what Halyard knows, and the text.
 
     `earlier` is its own last answer on this branch, introduced — see
     `halyard.inspections.shares` — and goes between the envelope and the text.
+    `answered` is what whoever received the round before said back to it,
+    introduced, and follows it: a finding somebody has since decided on is
+    decided there, and the inspection reads it rather than carry the finding
+    round after round.
 
     It said "check" to the model until 2026-10-24, a month after these were
     renamed inspections, so that answers from either side of the rename could
@@ -78,6 +110,7 @@ def prompt(
         *frame.envelope([*context, *([f"Said by whoever asked: {note}"] if note else [])]),
         "",
         *([earlier, ""] if earlier else []),
+        *([answered, ""] if answered else []),
         "Text to inspect:",
         "",
         text,
@@ -171,6 +204,9 @@ async def run(
     transition: str = "",
     keeper: Keeper | None = None,
     earlier: str = "",
+    answered: str = "",
+    findings: Sequence[str] = (),
+    labeller: Labeller | None = None,
 ) -> Answer:
     """Run one inspection over a reply: its own text, what Halyard can see, the reply.
 
@@ -199,8 +235,14 @@ async def run(
     for ran, incomplete when one did not, said under the answer in Halyard's
     words — see `not_run_block`. Unmeasured when there is no answer.
 
-    `earlier` is its own last answer on this branch, for a transition that
-    keeps where each inspection last read — see `halyard.inspections.shares`.
+    `earlier` is its own last answer on this branch, where each inspection's
+    mark is kept — see `halyard.inspections.shares` — and `answered` what the
+    round before was answered with, on a round after the first.
+
+    An answer that says one of the project's `findings` is kept as one, and
+    puts the inspection's label on the task through `labeller`. Decided here,
+    from the project's own words, so whoever runs it has no say in it — and
+    never waited on: the answer goes on whether or not the label was written.
     """
     instructions = frame.read(path, project)
     version = await asyncio.to_thread(frame.version, path, project)
@@ -219,7 +261,9 @@ async def run(
         model,
         f" · effort {effort}" if effort else "",
     )
-    asked = prompt(instructions, context=context, note=note, text=reply, earlier=earlier)
+    asked = prompt(
+        instructions, context=context, note=note, text=reply, earlier=earlier, answered=answered
+    )
     session = str(uuid.uuid4())
     at = datetime.now(UTC)
 
@@ -233,7 +277,7 @@ async def run(
             logger.warning("Inspection %s could not say what it read", name, exc_info=True)
             return Trace()
 
-    async def kept(answer: Answer, said: str | None) -> None:
+    async def kept(answer: Answer, said: str | None, phrase: str | None = None) -> None:
         if keeper is None:
             return
         record = Kept(
@@ -249,7 +293,7 @@ async def run(
             note=note,
             answer=said,
             why=answer.why,
-            finding=None,
+            finding=phrase,
             took=answer.took,
             effort=effort,
             not_run=not_run_block(answer.not_run),
@@ -298,5 +342,16 @@ async def run(
     )
     if answer.not_run:
         logger.info("Inspection %s: %s", name, not_run_block(answer.not_run))
-    await kept(answer, said or None)
+    phrase = finding(said, findings) if said else None
+    if phrase:
+        label = f"{LABEL_PREFIX}{name}"
+        logger.info("Inspection %s found something (%r); %s goes on the task", name, phrase, label)
+        if labeller is not None:
+            try:
+                await labeller.label(label)
+            except Exception:
+                logger.warning(
+                    "Inspection %s could not put %s on the task", name, label, exc_info=True
+                )
+    await kept(answer, said or None, phrase)
     return answer

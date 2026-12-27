@@ -98,7 +98,10 @@ def summed_up(status: Status, trace: Trace, why: str = "") -> str:
 
 def said(answer: Answer, *, why: bool = True) -> str:
     """`summed_up` for an answer — with why it is unmeasured, unless `why` is
-    False because the answer says so under it."""
+    False because the answer says so under it. One that did not run this time
+    says that, and when its answer is from."""
+    if answer.carried:
+        return f"not run again · {answer.carried}"
     return summed_up(answer.status, answer.trace, answer.why if why else "")
 
 

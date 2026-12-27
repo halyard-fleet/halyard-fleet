@@ -227,6 +227,32 @@ def changed(path: Path, before: str, after: str) -> str:
     return _git(path, "diff-tree", "-r", "-M", "--shortstat", before, after) or "nothing"
 
 
+def touched(
+    path: Path,
+    before: str,
+    after: str,
+    *,
+    under: Sequence[str] = (),
+    outside: Sequence[str] = (),
+) -> tuple[str, ...] | None:
+    """The files that differ from one commit or tree to another — those `under`
+    the patterns given, or, with `outside`, those under none of them. None when
+    git could not say, which is never the same as none.
+
+    The patterns are git's own, read as globs from the top of the repository:
+    `docs/**`, `**/*.sql`, `services/*/routes/**`. A directory's name alone
+    takes everything in it.
+    """
+    specs = [f":(top,glob){pattern}" for pattern in under] or [":(top)"]
+    specs += [f":(top,exclude,glob){pattern}" for pattern in outside]
+    listed = _run(
+        path, "diff-tree", "-r", "--no-renames", "--name-only", "-z", before, after, "--", *specs
+    )
+    if listed is None:
+        return None
+    return tuple(name for name in listed.split("\0") if name)
+
+
 def kept(path: Path, ident: str) -> bool:
     """Whether the repository still has this commit or tree.
 

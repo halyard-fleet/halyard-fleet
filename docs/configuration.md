@@ -108,6 +108,12 @@ transition, a command's last line is the one shown and
 the only one its inspections read, so a command that ends on its own verdict reads
 better than one that ends on `make: *** … Error 1`.
 
+Two keys keep a transition that comes round again from repeating itself, both off unless
+written: `unaffected_by:` on a command — the paths that cannot change its result — and
+`paths:` on an inspection — the files it reads. See
+[what a transition's inspections read](transitions.md#an-inspection-can-say-which-files-it-reads)
+and [what cannot change a command's result](transitions.md#a-command-can-say-what-cannot-change-its-result).
+
 **`/label` reads the task number off the branch** — `320-rag-v4-pdf-report` as GitLab
 names a branch made from an issue, `42-label-tasks-on-github` as GitHub does — and asks
 the issue tracker the repository's remote points at. `gitlab.com` and `github.com` name

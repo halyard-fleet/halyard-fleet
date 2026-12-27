@@ -12,14 +12,19 @@ Three pieces:
   handling is worse than depending on them.
 - `catalogue` — which commands a project offers, from its `commands:` block.
 - `journal` — how each one ended, kept in the database.
+- `passes` — where a command last passed, for one that need not run again
+  while nothing that could change its result has changed.
 """
 
+from halyard.commands import passes
 from halyard.commands.catalogue import Command, offered, resolve
 from halyard.commands.running import (
     DEFAULT_TIMEOUT,
     LINES_WHEN_IT_FAILED,
     LINES_WHEN_IT_PASSED,
     NOT_RUN,
+    PASSED,
+    PASSED_BEFORE,
     Output,
     Result,
     limit_said,
@@ -33,12 +38,15 @@ __all__ = [
     "LINES_WHEN_IT_FAILED",
     "LINES_WHEN_IT_PASSED",
     "NOT_RUN",
+    "PASSED",
+    "PASSED_BEFORE",
     "Command",
     "Output",
     "Result",
     "limit_said",
     "offered",
     "outcome",
+    "passes",
     "resolve",
     "run",
     "summary",

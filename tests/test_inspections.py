@@ -632,3 +632,83 @@ def test_a_table_made_before_statuses_gets_the_columns(tmp_path: Path) -> None:
         "reported": True,
         "reads": [{"tool": "Read", "what": "src/app.py", "outcome": "ran", "detail": ""}],
     }
+
+
+class Labelled:
+    def __init__(self, *, fails: bool = False) -> None:
+        self.labels: list[str] = []
+        self.fails = fails
+
+    async def label(self, label: str) -> None:
+        if self.fails:
+            raise RuntimeError("the tracker is away")
+        self.labels.append(label)
+
+
+class OneAnswer:
+    def __init__(self, says: str | None) -> None:
+        self.says = says
+
+    async def ask(self, text: str, **_) -> str | None:
+        return self.says
+
+
+class KeptRuns:
+    def __init__(self) -> None:
+        self.kept: list[inspections.Kept] = []
+
+    async def keep(self, kept: inspections.Kept) -> None:
+        self.kept.append(kept)
+
+
+async def a_run(
+    tmp_path: Path, says: str | None, labeller, keeper=None, findings=("status: candidate",)
+):
+    (tmp_path / "proof.md").write_text("# proof")
+    return await inspections.run(
+        "proof",
+        Path("proof.md"),
+        project=tmp_path,
+        context=[],
+        note="",
+        reply="Delivered.",
+        asker=OneAnswer(says),
+        model="sonnet",
+        timeout=5,
+        keeper=keeper,
+        findings=findings,
+        labeller=labeller,
+    )
+
+
+async def test_an_answer_saying_one_of_the_project_s_phrases_labels_the_task(
+    tmp_path: Path,
+) -> None:
+    """In the project's own words, whatever the case, and kept with the run —
+    which is what "which inspection finds most" is counted from."""
+    labeller, keeper = Labelled(), KeptRuns()
+
+    await a_run(tmp_path, "A1 — Status: CANDIDATE — port.py:1 has no test", labeller, keeper)
+
+    assert labeller.labels == ["halyard:proof"]
+    assert [kept.finding for kept in keeper.kept] == ["status: candidate"]
+
+
+async def test_an_answer_that_says_none_of_them_labels_nothing(tmp_path: Path) -> None:
+    labeller, keeper = Labelled(), KeptRuns()
+
+    await a_run(tmp_path, "no finding", labeller, keeper)
+    await a_run(tmp_path, None, labeller, keeper)
+    await a_run(tmp_path, "status: candidate", labeller, keeper, findings=())
+
+    assert labeller.labels == []
+    assert [kept.finding for kept in keeper.kept] == [None, None, None]
+
+
+async def test_a_label_that_could_not_be_written_holds_nothing_up(tmp_path: Path) -> None:
+    keeper = KeptRuns()
+
+    answer = await a_run(tmp_path, "status: candidate", Labelled(fails=True), keeper)
+
+    assert answer.text == "status: candidate"
+    assert [kept.finding for kept in keeper.kept] == ["status: candidate"]
